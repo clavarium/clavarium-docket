@@ -18,14 +18,14 @@
  *   plans.jsonl      the worker's: the reminders it set, and took back
  *   plans-off.jsonl  the application's: the reminders the person took back
  */
-import { appendFileSync, readFileSync, mkdirSync, statSync, lstatSync, realpathSync } from 'node:fs';
+import { appendFileSync, readFileSync, mkdirSync, statSync, lstatSync, realpathSync, openSync, readSync, closeSync, constants } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { zoneOf, isZone, parseWhen, parseIn, parseCron, nextCron, lastCron, wall } from './time.mjs';
 
-export const VERSION = '0.1.2-next.2';
+export const VERSION = '0.1.2-next.3';
 export const FOLDER = '.docket';
 export const TEXT_MAX = 500;
 export const NOTE_MAX = 1000;
@@ -41,8 +41,37 @@ const NOT_SHOWN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F​-‏‪-‮⁠-⁤
 export const oneLine = (text, max) => String(text ?? '').replace(/\r/g, '').replace(NOT_SHOWN, '').replace(/\s+/g, ' ').trim().slice(0, max);
 const parsed = (line) => { try { const j = JSON.parse(line); return j && typeof j === 'object' && !Array.isArray(j) ? j : null; } catch { return null; } };
 /* The lines of one file of the folder: never through a link; one that does not parse is skipped. */
+/* READ ONCE, THEN ONLY WHAT WAS ADDED (18-11: the server read every awake conversation's events and acks whole
+   every 5 s; they only grow): per file, where it was read up to; grown, only its new bytes; replaced or shrunk,
+   read again whole. The list given is the one kept: read it, never change it. */
+export const LINES_KEPT = 512;
+const kept = new Map();
 export function lines(file) {
-    try { if (lstatSync(file).isSymbolicLink()) return []; return readFileSync(file, 'utf8').split('\n').filter(Boolean).map(parsed).filter(Boolean); } catch { return []; }
+    let info;
+    try { info = lstatSync(file); } catch { kept.delete(file); return []; }
+    if (info.isSymbolicLink() || !info.isFile()) { kept.delete(file); return []; }
+    let k = kept.get(file);
+    if (k && (k.ino !== info.ino || k.dev !== info.dev || info.size < k.offset)) k = undefined;
+    if (k && info.size === k.size && info.mtimeMs === k.mtimeMs) return k.rows;
+    if (!k) k = { ino: info.ino, dev: info.dev, offset: 0, rows: [], size: 0, mtimeMs: 0 };
+    try {
+        const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+        try {
+            const want = info.size - k.offset;
+            const buf = Buffer.alloc(Math.max(0, want));
+            let got = 0;
+            while (got < want) { const n = readSync(fd, buf, got, want - got, k.offset + got); if (n <= 0) break; got += n; }
+            const end = buf.subarray(0, got).lastIndexOf(0x0a);
+            if (end >= 0) {
+                for (const line of buf.subarray(0, end).toString('utf8').split('\n')) { if (!line) continue; const j = parsed(line); if (j) k.rows.push(j); }
+                k.offset += end + 1;
+            }
+            k.size = k.offset + (end >= 0 ? got - end - 1 : got); k.mtimeMs = info.mtimeMs;
+        } finally { closeSync(fd); }
+    } catch { kept.delete(file); return []; }
+    kept.delete(file); kept.set(file, k);
+    if (kept.size > LINES_KEPT) kept.delete(kept.keys().next().value);
+    return k.rows;
 }
 const isFolder = (path) => { try { return statSync(path).isDirectory(); } catch { return false; } };
 
