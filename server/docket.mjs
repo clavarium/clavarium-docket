@@ -25,7 +25,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { zoneOf, isZone, parseWhen, parseIn, parseCron, nextCron, lastCron, wall } from './time.mjs';
 
-export const VERSION = '0.1.2';
+export const VERSION = '0.1.3-next.1';
 export const FOLDER = '.docket';
 export const TEXT_MAX = 500;
 export const NOTE_MAX = 1000;
@@ -168,7 +168,9 @@ export function verbs(dir, { env = process.env, now = () => Date.now() } = {}) {
             const given = [at, after, cron].filter((x) => x !== undefined && x !== null && x !== '').length;
             if (given !== 1) throw new Error('give one of: --at "2026-10-23 09:00", --in 2h, --cron "0 9 * * 1"');
             const s = state(dir, { now: now() });
-            if (s.plans.filter((p) => !p.off && p.next !== null).length >= PLANS_MAX) throw new Error(`${PLANS_MAX} reminders at most: take one back first`);
+            /* Only what is still to come counts (#529): a one-time reminder already given is no longer one. */
+            const given1 = new Set(s.events.filter((e) => e.plan).map((e) => e.plan));
+            if (s.plans.filter((p) => !p.off && p.next !== null && !(p.cron === undefined && given1.has(p.id))).length >= PLANS_MAX) throw new Error(`${PLANS_MAX} reminders at most: take one back first`);
             const tz = zoneOf(env, dir);
             if (cron) {
                 const c = parseCron(cron);

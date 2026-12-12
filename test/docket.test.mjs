@@ -160,3 +160,16 @@ test('the application writes the person\'s time zone; $DOCKET_TZ still comes fir
     assert.equal(new Date(app.read().plans.at(-1).due).toISOString(), '2026-10-23T13:00:00.000Z');
     assert.match(say({ DOCKET_TZ: 'Europe/Paris' }), /\(Europe\/Paris\)/);
 });
+
+test('the limit counts only reminders still to come: one-time reminders already given free their place (#529)', (t) => {
+    const dir = join(folder(t), '.docket'); mkdirSync(dir);
+    const cwd = join(dir, '..');
+    let now = T0;
+    const app = new Docket(dir, { now: () => now });
+    const say = (...args) => run(args, { env: PARIS, cwd, now: () => now });
+    for (let i = 0; i < 100; i += 1) assert.match(say('remind', '--in', '1h', `one ${i}`).out, /^Set /);
+    assert.match(say('remind', '--in', '1h', 'one too many').err, /100 reminders at most/);
+    now += 2 * 3_600_000;
+    assert.equal(app.tick().length, 100);
+    assert.match(say('remind', '--in', '1h', 'now there is room').out, /^Set /);
+});
