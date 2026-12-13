@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Docket, WAKE } from '../host/docket-host.mjs';
-import { run, HELP } from '../bin/docket.mjs';
-import { findFolder, eventIdOf, VERSION, TOOLS } from '../server/docket.mjs';
+import { run, HELP, helpOf } from '../bin/docket.mjs';
+import { findFolder, eventIdOf, VERSION, TOOLS, VERBS, DIGEST } from '../server/docket.mjs';
 import { parseCron, nextCron, parseWhen, parseIn, moment, zoneOf } from '../server/time.mjs';
 
 const SERVER = fileURLToPath(new URL('../server/docket.mjs', import.meta.url));
@@ -58,7 +58,7 @@ test('an event waits until the worker says what it did of it; the application is
     r = run(['done', e.id.slice(0, 8), 'filed', 'both'], { env: PARIS, cwd, now: () => now });
     assert.deepEqual([r.code, r.out], [0, 'Done: 2 files in the inbox\n']);
     assert.deepEqual(app.read().events[0].ack, { kind: 'done', note: 'filed both', at: new Date(now).toISOString() });
-    assert.equal(run(['failed', e.id, 'too late'], { env: PARIS, cwd }).err, 'Not done: that event was said done already. Run "docket --help".\n');
+    assert.equal(run(['failed', e.id, 'too late'], { env: PARIS, cwd }).err, 'Not done: that event was said done already. Usage: docket failed ID "why", or docket failed ID --why "why". More: docket failed --help.\n');
     assert.equal(run([], { env: PARIS, cwd }).out, 'Nothing waits.\n');
     const f = app.post({ from: 'clavarium', kind: 'call', text: 'deploy' });
     assert.match(run(['failed', f.id], { env: PARIS, cwd }).err, /say why/);
@@ -128,6 +128,66 @@ test('the command: found from where it stands, said in a few lines, refused with
     writeFileSync(elsewhere, '{"kind":"done","event":"e9"}\n');
     symlinkSync(elsewhere, join(dir, 'acks.jsonl'));
     assert.equal(new Docket(dir).read().waiting, 1, 'through a link: nothing read');
+});
+
+test('the command line: an option it does not know is refused, --help never acts, the old forms still work', (t) => {
+    const dir = join(folder(t), '.docket'); mkdirSync(dir);
+    const cwd = join(dir, '..');
+    const app = new Docket(dir, { now: () => T0 });
+    const say = (...argv) => run(argv, { env: PARIS, cwd, now: () => T0 });
+    const e = app.post({ from: 'x', kind: 'y', text: 'one' });
+    /* Until 0.1.3, "--note x" was kept as the note; a mistyped option is now refused, nothing written. */
+    let r = say('done', e.id, '--nte', 'x');
+    assert.equal(r.code, 64);
+    assert.match(r.err, /^docket done does not know --nte; did you mean --note\? Usage: docket done ID \["note"\]/);
+    r = say('done', e.id, '--bogus');
+    assert.match(r.err, /does not know --bogus \(it knows --note, --why\)/);
+    assert.match(say('remind', '--at', '2026-10-23 09:00', '--at', '2026-10-24 09:00', 'x').err, /--at is given twice/);
+    assert.match(say('remind', 'x', '--in').err, /--in needs a value/);
+    assert.match(say('tick', 'now').err, /takes nothing/);
+    assert.match(say('cancel', 'abcdefgh', 'extra').err, /takes one id/);
+    assert.equal(app.read().events[0].state, 'waiting');
+    /* --help, -h, help VERB: that verb's help, exit 0, nothing done; even with an id given. */
+    for (const argv of [['done', e.id, '--help'], ['done', '-h'], ['help', 'done']]) assert.deepEqual(run(argv, { env: PARIS, cwd }), { code: 0, out: helpOf('done'), err: '' }, argv.join(' '));
+    for (const verb of Object.keys(VERBS)) assert.equal(say(verb, '--help').out, helpOf(verb), verb);
+    assert.equal(say('--help').out, `${HELP}\n`);
+    assert.equal(app.read().events[0].state, 'waiting', 'help did nothing');
+    /* The documented forms, and their --option twins. */
+    assert.equal(say('done', e.id, '--note', 'filed').code, 0);
+    assert.equal(app.read().events[0].ack.note, 'filed');
+    const f = app.post({ text: 'two' }), g = app.post({ text: 'three' }), h = app.post({ text: 'four' });
+    assert.equal(say('failed', f.id, 'the', 'server').code, 0);
+    assert.equal(say('failed', g.id, '--why', 'no key').code, 0);
+    assert.match(say('failed', h.id, 'why', '--why', 'twice').err, /give the why once/);
+    assert.equal(say('done', h.id, '--why=all good').code, 0);
+    assert.deepEqual(app.read().events.map((x) => x.ack?.note), ['filed', 'the server', 'no key', 'all good']);
+    assert.match(say('remind', '--at', '2026-10-23 09:00', 'call back').out, /^Set \[/);
+    assert.match(say('remind', '--in', '2h', 'check').out, /^Set \[/);
+    assert.match(say('remind', '--cron', '0 9 * * 1', 'review').out, /^Set \[/);
+    assert.match(say('remind', '--in', '1h', '--', '-x is a text').out, /^Set \[/);
+    assert.equal(app.read().plans.at(-1).text, '-x is a text');
+});
+
+test('one help per verb: the MCP description is its text, and every option the command takes is in its usage', () => {
+    for (const tool of TOOLS) assert.equal(tool.description, VERBS[tool.name].text, tool.name);
+    for (const [verb, v] of Object.entries(VERBS)) {
+        assert.ok(HELP.includes(v.short), `${verb} in docket --help`);
+        for (const u of v.usage) assert.ok(HELP.includes(u), `${u} in docket --help`);
+        for (const option of Object.keys(v.options)) assert.ok(helpOf(verb).includes(option), `${option} missing from docket ${verb} --help`);
+        /* The parser takes those and no other. */
+        for (const option of Object.keys(v.options)) assert.doesNotMatch(run([verb, option, 'v'], { env: PARIS, cwd: tmpdir() }).err, /does not know/);
+        assert.match(run([verb, '--surely-not'], { env: PARIS, cwd: tmpdir() }).err, /does not know --surely-not/);
+    }
+    for (const option of ['--dir', '--help', '--version']) assert.ok(HELP.includes(option), option);
+});
+
+test('the digest: three lines after a plain "docket", only when the session has not seen it', (t) => {
+    const dir = join(folder(t), '.docket'); mkdirSync(dir);
+    let first = true;
+    const digest = () => { const was = first; first = false; return was; };
+    assert.equal(DIGEST.split('\n').length, 3);
+    assert.equal(run([], { env: PARIS, cwd: join(dir, '..'), digest }).out, `Nothing waits.\n\n${DIGEST}\n`);
+    assert.equal(run([], { env: PARIS, cwd: join(dir, '..'), digest }).out, 'Nothing waits.\n');
 });
 
 test('the same verbs as MCP tools', async (t) => {

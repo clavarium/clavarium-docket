@@ -40,13 +40,18 @@ often, is the application's business).
 | Command | MCP tool | It writes | It says |
 |---|---|---|---|
 | `docket` | `list()` | nothing | the events that wait, oldest first, each with its id; then the reminders set |
-| `docket done ID [NOTE]` | `done(id, note?)` | `{kind:"done", event, note}` | at once |
-| `docket failed ID WHY` | `failed(id, why)` | `{kind:"failed", event, note}` | at once; the application tells the person |
+| `docket done ID [NOTE]`, or `--note NOTE` (`--why`: the same) | `done(id, note?)` (`why`: the same) | `{kind:"done", event, note}` | at once |
+| `docket failed ID WHY`, or `--why WHY` | `failed(id, why)` | `{kind:"failed", event, note}` | at once; the application tells the person |
 | `docket remind --at WHEN TEXT` | `remind({at, text})` | `{kind:"plan", id, at: WHEN, text}` | the time it is due, as understood |
 | `docket remind --in 2h TEXT` | `remind({in, text})` | the same, `at` reckoned now | the same |
 | `docket remind --cron "M H D M W" TEXT` | `remind({cron, text})` | `{kind:"plan", id, cron, tz, text}` | the next time it is due |
 | `docket cancel PLAN` | `cancel(plan)` | `{kind:"cancel", plan}` | at once |
 | `docket tick` | none | events, for the reminders due | how many; for a machine with no application, from its own cron |
+
+`docket VERB --help` prints that verb's help, the same text as its MCP tool, and does nothing else.
+An option the command does not know is refused (exit 64, with the verb's usage); a text that starts
+with `-` comes after `--`. The first plain `docket` since the machine started ends with three lines
+on what docket can do.
 
 ID and PLAN are given whole, or by their first 8 characters or more. WHEN is
 a date and a time, `2026-10-23 09:00`, in the time zone of the folder (below),

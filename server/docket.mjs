@@ -25,7 +25,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { zoneOf, isZone, parseWhen, parseIn, parseCron, nextCron, lastCron, wall } from './time.mjs';
 
-export const VERSION = '0.1.3-next.1';
+export const VERSION = '0.1.4-next.1';
 export const FOLDER = '.docket';
 export const TEXT_MAX = 500;
 export const NOTE_MAX = 1000;
@@ -226,13 +226,65 @@ export function tick(dir, { now = Date.now() } = {}) {
     return posted;
 }
 
+/* ---- ONE HELP PER VERB ----
+   Each verb's text is said twice, never written twice: it is the MCP tool's description, and, under its
+   usage lines, what `docket VERB --help` prints (13-12: the two had drifted, and an option the parser took
+   was nowhere in the help). `options`: every option the command takes for that verb, and if it wants a
+   value; `also`: a line more for the command; anything else that looks like an option is refused (bin/docket.mjs), and a test checks each one
+   is in its usage lines. `short`: its line in `docket --help`. */
+export const VERBS = {
+    list: {
+        usage: ['docket'],
+        short: 'what waits, oldest first, each with its id; then your reminders',
+        text: 'What waits for you, oldest first, each with its id; then the reminders you set. Say what you did of each event with done or failed.',
+        options: {},
+    },
+    done: {
+        usage: ['docket done ID ["note"]', 'docket done ID --note "note"'],
+        also: '--why "note" is the same as --note.',
+        short: 'handled',
+        text: 'Say an event is handled. The note is shown to the person: a few words, what you did.',
+        options: { '--note': true, '--why': true },
+    },
+    failed: {
+        usage: ['docket failed ID "why"', 'docket failed ID --why "why"'],
+        short: 'could not be handled: say why; the person is told',
+        text: 'Say an event could not be handled, and why: the person is told.',
+        options: { '--why': true },
+    },
+    remind: {
+        usage: ['docket remind --at "2026-10-23 09:00" "text"', 'docket remind --in 2h "text"', 'docket remind --cron "0 9 * * 1" "text"'],
+        also: 'One of --at, --in (45m, 2h, 3d), --cron.',
+        short: 'set yourself a reminder: it comes as an event when due',
+        text: 'Set yourself a reminder: at a time ("2026-10-23 09:00"), in a while ("2h", "3d"), or by a cron line ("0 9 * * 1"). It comes as an event when due. Keep its text short (a title, a few words): it is shown to the person each time.',
+        options: { '--at': true, '--in': true, '--cron': true },
+    },
+    cancel: {
+        usage: ['docket cancel ID'],
+        short: 'take back a reminder you set',
+        text: 'Take back a reminder you set.',
+        options: {},
+    },
+    tick: {
+        usage: ['docket tick'],
+        short: 'post the reminders due (for a machine with no application)',
+        text: 'Post an event for each reminder that came due. For a machine with no application, from its own cron.',
+        options: {},
+    },
+};
+/* What docket can do, in three lines: said once by the first "docket" (bin/docket.mjs). */
+export const DIGEST = `About docket: events wait here until you say docket done ID, or docket failed ID --why "why".
+Reminders: docket remind --at "2026-10-23 09:00" (or --in 2h, --cron "0 9 * * 1") "what for"; docket cancel ID.
+Each verb has its own help: docket VERB --help. (Said once.)`;
+
 /* ---- MCP ---- */
+const ID = { type: 'string', description: 'the id, or its first 8 characters' };
 export const TOOLS = [
-    { name: 'list', description: 'What waits for you, oldest first, each with its id; then the reminders you set. Say what you did of each event with done or failed.', inputSchema: { type: 'object', properties: {} } },
-    { name: 'done', description: 'Say an event is handled. The note is shown to the person: a few words, what you did.', inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'the id, or its first 8 characters' }, note: { type: 'string' } }, required: ['id'] } },
-    { name: 'failed', description: 'Say an event could not be handled, and why: the person is told.', inputSchema: { type: 'object', properties: { id: { type: 'string' }, why: { type: 'string' } }, required: ['id', 'why'] } },
-    { name: 'remind', description: 'Set yourself a reminder: at a time ("2026-10-23 09:00"), in a while ("2h", "3d"), or by a cron line ("0 9 * * 1"). It comes as an event when due. Keep its text short (a title, a few words): it is shown to the person each time.', inputSchema: { type: 'object', properties: { at: { type: 'string' }, in: { type: 'string' }, cron: { type: 'string' }, text: { type: 'string' } }, required: ['text'] } },
-    { name: 'cancel', description: 'Take back a reminder you set.', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } },
+    { name: 'list', description: VERBS.list.text, inputSchema: { type: 'object', properties: {} } },
+    { name: 'done', description: VERBS.done.text, inputSchema: { type: 'object', properties: { id: ID, note: { type: 'string' }, why: { type: 'string', description: 'the same as note' } }, required: ['id'] } },
+    { name: 'failed', description: VERBS.failed.text, inputSchema: { type: 'object', properties: { id: ID, why: { type: 'string' } }, required: ['id', 'why'] } },
+    { name: 'remind', description: VERBS.remind.text, inputSchema: { type: 'object', properties: { at: { type: 'string' }, in: { type: 'string' }, cron: { type: 'string' }, text: { type: 'string' } }, required: ['text'] } },
+    { name: 'cancel', description: VERBS.cancel.text, inputSchema: { type: 'object', properties: { id: ID }, required: ['id'] } },
 ];
 export function serve(dir, { input = process.stdin, output = process.stdout, env = process.env } = {}) {
     const v = verbs(dir, { env });
@@ -246,7 +298,7 @@ export function serve(dir, { input = process.stdin, output = process.stdout, env
         if (m.method === 'tools/call') {
             const { name, arguments: a = {} } = m.params ?? {};
             try {
-                const text = name === 'list' ? v.list() : name === 'done' ? v.done(a.id, a.note) : name === 'failed' ? v.failed(a.id, a.why)
+                const text = name === 'list' ? v.list() : name === 'done' ? v.done(a.id, a.note ?? a.why) : name === 'failed' ? v.failed(a.id, a.why)
                     : name === 'remind' ? v.remind({ at: a.at, in: a.in, cron: a.cron, text: a.text }) : name === 'cancel' ? v.cancel(a.id) : null;
                 if (text === null) return reply(m.id, undefined, { code: -32601, message: `no tool ${name}` });
                 return reply(m.id, { content: [{ type: 'text', text }] });
