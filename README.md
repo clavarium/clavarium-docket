@@ -10,6 +10,8 @@ waits, handles it, and says so:
     docket done <id>    # handled
     docket failed <id>  # could not: tell the owner
 
+Each verb says how it is used: `docket done --help`.
+
 An MCP server gives the same three verbs to an AI agent; the command line gives
 them to a person or a script. Nothing is lost: an event delivered but never
 acknowledged is delivered again.
