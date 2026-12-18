@@ -17,15 +17,16 @@
  *   acks.jsonl       the worker's: what it did of each event
  *   plans.jsonl      the worker's: the reminders it set, and took back
  *   plans-off.jsonl  the application's: the reminders the person took back
+ *   restart-asked    the worker's: it asks to be restarted (fresh: a new session), taken away by the application
  */
-import { appendFileSync, readFileSync, mkdirSync, statSync, lstatSync, realpathSync, openSync, readSync, closeSync, constants } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync, renameSync, mkdirSync, statSync, lstatSync, realpathSync, openSync, readSync, closeSync, constants } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { zoneOf, isZone, parseWhen, parseIn, parseCron, nextCron, lastCron, wall } from './time.mjs';
 
-export const VERSION = '0.1.4-next.1';
+export const VERSION = '0.1.5-next.1';
 export const FOLDER = '.docket';
 export const TEXT_MAX = 500;
 export const NOTE_MAX = 1000;
@@ -36,6 +37,14 @@ export const AHEAD_MAX_MS = 366 * 86_400_000;
 export const PLANS_MAX = 100;
 export const LISTED_MAX = 50;
 export const WAKE = 'You have something to handle: run "docket".';
+/* A RESTART ASKED (18-12): one small file, replaced by each request, removed by the application when it acts. */
+export const RESTART = 'restart-asked';
+/* Small enough that the application can give both back word for word in one event (TEXT_MAX): more goes in the handoff file. */
+export const HANDOFF_NOTE_MAX = 200;
+export const PATH_MAX = 160;
+const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F​-‏‪-‮⁠-⁤⁦-⁩﻿]/u;
+/* A note for the next session: one line, cleaned of what a screen obeys. */
+export const noteOf = (text, max) => oneLine(text, max);
 
 const NOT_SHOWN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F​-‏‪-‮⁠-⁤⁦-⁩﻿]/gu;
 export const oneLine = (text, max) => String(text ?? '').replace(/\r/g, '').replace(NOT_SHOWN, '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -126,7 +135,7 @@ function pick(list, given, what) {
 const stamp = (t, tz) => { const w = wall(t, tz); const p = (n) => String(n).padStart(2, '0'); return `${w.year}-${p(w.month)}-${p(w.day)} ${p(w.hour)}:${p(w.minute)} (${tz})`; };
 
 /* THE VERBS, on one folder. */
-export function verbs(dir, { env = process.env, now = () => Date.now() } = {}) {
+export function verbs(dir, { env = process.env, now = () => Date.now(), cwd = process.cwd() } = {}) {
     const write = (file, entry) => { mkdirSync(dir, { recursive: true }); const id = randomUUID(); appendFileSync(join(dir, file), `${JSON.stringify({ id, at: new Date(now()).toISOString(), ...entry })}\n`); return id; };
     const ack = (kind, given, note) => {
         const s = state(dir, { now: now() });
@@ -193,6 +202,29 @@ export function verbs(dir, { env = process.env, now = () => Date.now() } = {}) {
             if (plan.off) return 'It was taken back already.';
             write('plans.jsonl', { kind: 'cancel', plan: plan.id });
             return `Taken back: ${plan.text}`;
+        },
+        /* ASKS THE APPLICATION TO RESTART IT (18-12), once its turn has ended: its last session taken up, or with
+           `fresh` a new one, told first what this one leaves it (`note`, word for word; `handoff`, a file it reads first). */
+        restart({ fresh = false, handoff, note } = {}) {
+            const left = noteOf(note, HANDOFF_NOTE_MAX);
+            let file = '';
+            if (handoff !== undefined && handoff !== null && handoff !== '') {
+                if (!fresh || typeof handoff !== 'string') throw new Error('a handoff goes with --fresh');
+                file = resolve(cwd, handoff);
+                if (file.length > PATH_MAX || CONTROL.test(file)) throw new Error('give a plain path for the handoff');
+                let info; try { info = statSync(file); } catch { throw new Error(`no file ${file}: write your handoff first`); }
+                if (!info.isFile()) throw new Error(`${file} is not a file`);
+            }
+            if (left && !fresh) throw new Error('a note goes with --fresh');
+            if (String(note ?? '').trim().length > HANDOFF_NOTE_MAX) throw new Error(`a note is ${HANDOFF_NOTE_MAX} characters at most: put the rest in your handoff file`);
+            const request = { mode: fresh ? 'fresh' : 'resume', at: new Date(now()).toISOString(), ...(left ? { note: left } : {}), ...(file ? { handoff: file } : {}) };
+            mkdirSync(dir, { recursive: true });
+            const tmp = join(dir, `${RESTART}.${process.pid}.new`);
+            writeFileSync(tmp, `${JSON.stringify(request)}\n`);
+            renameSync(tmp, join(dir, RESTART));
+            return fresh
+                ? `Asked: once your turn ends you are restarted into a new session${file || left ? ', told first what you left it' : ''}. Your next session's first event says "Fresh session": that is how you know it worked.`
+                : 'Asked: once your turn ends you are restarted; your session is taken up where it was.';
         },
         /* Posts an event for each reminder that came due and was not posted yet. */
         tick() { return tick(dir, { now: now() }).length; },
@@ -265,6 +297,13 @@ export const VERBS = {
         text: 'Take back a reminder you set.',
         options: {},
     },
+    restart: {
+        usage: ['docket restart', 'docket restart --fresh [--handoff FILE] [--note "text"]'],
+        also: '--fresh: a new session, the last one not taken up. --handoff, --note (200 characters): what you leave the next one (with --fresh).',
+        short: 'be restarted once your turn ends (--fresh: a new session)',
+        text: 'Ask to be restarted once your turn ends: to take up new tools, or anything stuck; your session is taken up where it was. With fresh: a NEW session (the old one is not taken up, its log can then be cleaned). Before a fresh start, save in your memory what you need and write a handoff (what you were doing, open threads, files to read first): its path (handoff) and a short note are given to your next session first, in its docket. It worked when your next session\'s first event says "Fresh session". Finish what runs first.',
+        options: { '--fresh': false, '--handoff': true, '--note': true },
+    },
     tick: {
         usage: ['docket tick'],
         short: 'post the reminders due (for a machine with no application)',
@@ -285,6 +324,7 @@ export const TOOLS = [
     { name: 'failed', description: VERBS.failed.text, inputSchema: { type: 'object', properties: { id: ID, why: { type: 'string' } }, required: ['id', 'why'] } },
     { name: 'remind', description: VERBS.remind.text, inputSchema: { type: 'object', properties: { at: { type: 'string' }, in: { type: 'string' }, cron: { type: 'string' }, text: { type: 'string' } }, required: ['text'] } },
     { name: 'cancel', description: VERBS.cancel.text, inputSchema: { type: 'object', properties: { id: ID }, required: ['id'] } },
+    { name: 'restart', description: VERBS.restart.text, inputSchema: { type: 'object', properties: { fresh: { type: 'boolean', description: 'a new session' }, handoff: { type: 'string', description: 'the file your next session reads first (absolute path)' }, note: { type: 'string', description: 'a short note for your next session (200 characters at most)' } } } },
 ];
 export function serve(dir, { input = process.stdin, output = process.stdout, env = process.env } = {}) {
     const v = verbs(dir, { env });
@@ -299,7 +339,7 @@ export function serve(dir, { input = process.stdin, output = process.stdout, env
             const { name, arguments: a = {} } = m.params ?? {};
             try {
                 const text = name === 'list' ? v.list() : name === 'done' ? v.done(a.id, a.note ?? a.why) : name === 'failed' ? v.failed(a.id, a.why)
-                    : name === 'remind' ? v.remind({ at: a.at, in: a.in, cron: a.cron, text: a.text }) : name === 'cancel' ? v.cancel(a.id) : null;
+                    : name === 'remind' ? v.remind({ at: a.at, in: a.in, cron: a.cron, text: a.text }) : name === 'cancel' ? v.cancel(a.id) : name === 'restart' ? v.restart({ fresh: a.fresh === true, handoff: a.handoff, note: a.note }) : null;
                 if (text === null) return reply(m.id, undefined, { code: -32601, message: `no tool ${name}` });
                 return reply(m.id, { content: [{ type: 'text', text }] });
             } catch (error) { return reply(m.id, { content: [{ type: 'text', text: `Not done: ${error.message}.` }], isError: true }); }

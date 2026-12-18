@@ -13,6 +13,7 @@ a library for the application that posts events.
 | `plans.jsonl` | the worker | the reminders it set itself, and those it took back |
 | `plans-off.jsonl` | the application | the reminders the person took back |
 | `zone` | the application | the person's time zone, one IANA name (optional) |
+| `restart-asked` | the worker | a restart it asks for, one line of JSON, replaced by each request; removed by the application when it acts |
 
 Every `.jsonl` file only grows: nothing is edited, nothing is deleted. Each has one
 writer. There is no address, no port and no key: whoever can read and write
@@ -46,6 +47,8 @@ often, is the application's business).
 | `docket remind --in 2h TEXT` | `remind({in, text})` | the same, `at` reckoned now | the same |
 | `docket remind --cron "M H D M W" TEXT` | `remind({cron, text})` | `{kind:"plan", id, cron, tz, text}` | the next time it is due |
 | `docket cancel PLAN` | `cancel(plan)` | `{kind:"cancel", plan}` | at once |
+| `docket restart` | `restart()` | `restart-asked`: `{mode:"resume", at}` | at once; the application restarts it once its turn ends |
+| `docket restart --fresh [--handoff FILE] [--note TEXT]` | `restart({fresh: true, handoff?, note?})` | `{mode:"fresh", at, handoff?, note?}` | the same, into a NEW session, told first what it left (the application says how) |
 | `docket tick` | none | events, for the reminders due | how many; for a machine with no application, from its own cron |
 
 `docket VERB --help` prints that verb's help, the same text as its MCP tool, and does nothing else.
@@ -89,6 +92,8 @@ was due.
 | `tick(now?)` | the events it posted |
 | `cancel(plan)` | the plan taken back, by the person |
 | `zone(tz)` | the folder's time zone written |
+| `restartAsked()` | the restart the worker asked for: `{mode, note?, handoff?, at}`, or null |
+| `restartTaken()` | the request removed, once acted on |
 | `listen({every})` | events of its own: `acked` (`{event, ack}`), `planned` (`{plan}`), `cancelled` (`{plan}`) |
 
 `WAKE` is one line the application may type to a worker that waits at a

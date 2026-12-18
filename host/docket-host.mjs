@@ -10,17 +10,20 @@
  *   planned    {plan}                      read()
  *   cancelled  {plan}                      tick(now)
  *                                          cancel(plan)   (by the person)
+ *                                          restartAsked(), restartTaken()
  *
  * WHAT IS READ HERE WAS WRITTEN BY A WORKER: its notes and its reminders are
  * text chosen by a program, bounded and cleaned, handed over as text.
  */
-import { appendFileSync, mkdirSync, statSync, lstatSync, writeFileSync, renameSync } from 'node:fs';
+import { appendFileSync, mkdirSync, statSync, lstatSync, writeFileSync, renameSync, rmSync, openSync, readSync, closeSync, constants } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { state, tick, oneLine, TEXT_MAX, DATA_MAX, WAKE, VERSION, FOLDER } from '../server/docket.mjs';
+import { state, tick, oneLine, noteOf, TEXT_MAX, DATA_MAX, WAKE, VERSION, FOLDER, RESTART, HANDOFF_NOTE_MAX, PATH_MAX } from '../server/docket.mjs';
 import { isZone } from '../server/time.mjs';
 
 export { WAKE, VERSION, FOLDER };
+/* What of a restart request is read: a request docket writes is far smaller. */
+const READ_MAX = 16384;
 
 export class Docket {
     #dir; #on; #now;
@@ -63,6 +66,26 @@ export class Docket {
         this.#append('plans-off.jsonl', { id: randomUUID(), at: new Date(this.#now()).toISOString(), plan: found.id });
         return this.read();
     }
+
+    /* WHAT THE WORKER ASKED (18-12, docket restart): { mode: 'resume'|'fresh', note?, handoff?, at }, or null. Read
+       bounded, never through a link; anything it does not understand is a plain restart. Acting on it is the
+       application's business (when its turn ends, how its tool starts fresh); then restartTaken(). */
+    restartAsked() {
+        const path = join(this.#dir, RESTART);
+        let fd;
+        try {
+            if (!lstatSync(path).isFile()) return null;
+            fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+            const buf = Buffer.alloc(READ_MAX);
+            const text = buf.subarray(0, readSync(fd, buf, 0, buf.length, 0)).toString('utf8').trim();
+            let o = null; try { o = JSON.parse(text); } catch { /* a plain restart */ }
+            if (o?.mode !== 'fresh') return { mode: 'resume', at: typeof o?.at === 'string' ? o.at.slice(0, 40) : '' };
+            const note = noteOf(o.note, HANDOFF_NOTE_MAX);
+            const handoff = typeof o.handoff === 'string' && o.handoff.startsWith('/') && o.handoff.length <= PATH_MAX && oneLine(o.handoff, PATH_MAX) === o.handoff ? o.handoff : '';
+            return { mode: 'fresh', at: typeof o.at === 'string' ? o.at.slice(0, 40) : '', ...(note ? { note } : {}), ...(handoff ? { handoff } : {}) };
+        } catch { return null; } finally { if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ } }
+    }
+    restartTaken() { try { rmSync(join(this.#dir, RESTART), { force: true }); } catch { /* gone already */ } }
 
     /* Starts announcing, FROM NOW ON, what the worker writes: acked, planned, cancelled. The files are
        looked at, nothing is pushed. Resolves with a function that stops it. */
