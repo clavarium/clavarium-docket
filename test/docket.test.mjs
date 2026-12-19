@@ -233,3 +233,58 @@ test('the limit counts only reminders still to come: one-time reminders already 
     assert.equal(app.tick().length, 100);
     assert.match(say('remind', '--in', '1h', 'now there is room').out, /^Set /);
 });
+
+test('docket restart: a plain restart, or a fresh one with what this session leaves the next; the application reads it once, bounded, never through a link (18-12)', async (t) => {
+    const base = folder(t);
+    const dir = join(base, '.docket'); mkdirSync(dir);
+    const app = new Docket(dir);
+    assert.equal(app.restartAsked(), null, 'nothing asked');
+    let r = run(['restart'], { env: PARIS, cwd: base });
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /taken up where it was/);
+    assert.equal(app.restartAsked().mode, 'resume');
+    /* Fresh, with a handoff file (relative: from where the command stands) and a note on two lines. */
+    writeFileSync(join(base, 'handoff.md'), 'state of things');
+    r = run(['restart', '--fresh', '--handoff', 'handoff.md', '--note', 'card #12 half done\nread the log first'], { env: PARIS, cwd: base });
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /new session/);
+    assert.match(r.out, /"Fresh session"/, 'says how to check it worked');
+    const asked = app.restartAsked();
+    assert.deepEqual([asked.mode, asked.handoff, asked.note], ['fresh', join(base, 'handoff.md'), 'card #12 half done read the log first']);
+    app.restartTaken();
+    assert.equal(app.restartAsked(), null, 'taken: asked once');
+    /* Refused: a handoff that is not there, a handoff or a note without --fresh, words, a value given to the switch. */
+    assert.match(run(['restart', '--fresh', '--handoff', 'nope.md'], { env: PARIS, cwd: base }).err, /write your handoff first/);
+    assert.match(run(['restart', '--handoff', 'handoff.md'], { env: PARIS, cwd: base }).err, /goes with --fresh/);
+    assert.match(run(['restart', '--note', 'x'], { env: PARIS, cwd: base }).err, /goes with --fresh/);
+    assert.equal(run(['restart', 'now'], { env: PARIS, cwd: base }).code, 64);
+    assert.match(run(['restart', '--fresh=yes'], { env: PARIS, cwd: base }).err, /takes no value/);
+    assert.match(run(['restart', '--fresh', '--note', 'x'.repeat(201)], { env: PARIS, cwd: base }).err, /200 characters at most/);
+    assert.equal(app.restartAsked(), null, 'nothing written by a refused request');
+    /* Plain --fresh: no note, no handoff. */
+    assert.equal(run(['restart', '--fresh'], { env: PARIS, cwd: base }).code, 0);
+    assert.deepEqual(Object.keys(app.restartAsked()).sort(), ['at', 'mode']);
+    /* What the worker wrote is not trusted: a long note cut, controls taken out, a relative or odd handoff dropped, a link not followed. */
+    writeFileSync(join(dir, 'restart-asked'), JSON.stringify({ mode: 'fresh', note: `a\u001b[31mb${'x'.repeat(5000)}`, handoff: 'rel/path' }));
+    const odd = app.restartAsked();
+    assert.equal(odd.note.length, 200);
+    assert.ok(!odd.note.includes('\u001b'));
+    assert.equal(odd.handoff, undefined);
+    writeFileSync(join(dir, 'restart-asked'), 'not json');
+    assert.equal(app.restartAsked().mode, 'resume', 'anything else is a plain restart');
+    rmSync(join(dir, 'restart-asked'));
+    symlinkSync(join(base, 'handoff.md'), join(dir, 'restart-asked'));
+    assert.equal(app.restartAsked(), null, 'a link is not a request');
+    /* Its MCP tool writes the same. */
+    rmSync(join(dir, 'restart-asked'));
+    const child = spawn(process.execPath, [SERVER, '--dir', dir], { env: { ...process.env, ...PARIS, DOCKET_NO_RELAY: '1' } });
+    t.after(() => child.kill());
+    const replies = [];
+    let rest = '';
+    child.stdout.on('data', (d) => { rest += d; const parts = rest.split('\n'); rest = parts.pop(); for (const p of parts) if (p) replies.push(JSON.parse(p)); });
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'restart', arguments: { fresh: true, handoff: join(base, 'handoff.md'), note: 'over to you' } } })}\n`);
+    const end = Date.now() + 5000;
+    while (!replies.length) { if (Date.now() > end) throw new Error('no reply'); await new Promise((r2) => setTimeout(r2, 20)); }
+    assert.match(replies[0].result.content[0].text, /new session/);
+    assert.deepEqual([app.restartAsked().note, app.restartAsked().handoff], ['over to you', join(base, 'handoff.md')]);
+});

@@ -2,7 +2,7 @@
 /* THE COMMAND: Docket's verbs for any worker that can run a command. It writes
  * the same files as the MCP server (server/docket.mjs).
  *
- *   docket | done | failed | remind | cancel | tick | --help | --version
+ *   docket | done | failed | remind | cancel | restart | tick | --help | --version
  *   docket VERB --help: that verb's help, the same text as its MCP tool (server/docket.mjs, VERBS)
  */
 import { readFileSync, realpathSync, openSync, closeSync } from 'node:fs';
@@ -59,6 +59,8 @@ function words(verb, rest) {
             throw new Error(`${verb === 'list' ? 'docket alone' : `docket ${verb}`} does not know ${name}${guess ? `; did you mean ${guess}?` : ` (${knows})`}`);
         }
         if (Object.hasOwn(opts, name)) throw new Error(`${name} is given twice`);
+        /* A switch (--fresh) takes no value. */
+        if (known[name] === false) { if (inline !== undefined) throw new Error(`${name} takes no value`); opts[name] = true; continue; }
         const value = inline ?? rest[++i];
         if (value === undefined) throw new Error(`${name} needs a value`);
         opts[name] = value;
@@ -90,12 +92,13 @@ export function run(argv, { env = process.env, cwd = process.cwd(), now, digest 
     try { ({ opts, plain } = words(verb, rest)); } catch (error) { return refused(verb, error.message); }
     const text = plain.slice(1).join(' ');
     if (verb === 'list' && plain.length) return { code: 64, out: '', err: 'docket alone lists; it takes nothing else.\n' };
+    if (verb === 'restart' && plain.length) return refused(verb, `docket restart takes no words, not "${plain.join(' ')}" (a note: --note "text")`);
     if (['cancel', 'tick'].includes(verb) && plain.length > (verb === 'cancel' ? 1 : 0)) return refused(verb, `docket ${verb} takes ${verb === 'cancel' ? 'one id' : 'nothing'}, not "${plain.slice(verb === 'cancel' ? 1 : 0).join(' ')}"`);
     if (verb === 'done' && opts['--note'] !== undefined && opts['--why'] !== undefined) return refused(verb, '--note and --why are the same: give one');
     if (['done', 'failed'].includes(verb) && text && (opts['--note'] ?? opts['--why']) !== undefined) return refused(verb, `give the ${verb === 'done' ? 'note' : 'why'} once: as words, or as ${verb === 'done' ? '--note' : '--why'}`);
     const folder = findFolder({ dir, env, from: cwd });
     if (!folder) return { code: 2, out: '', err: `No ${FOLDER} folder here or above. Run it from your work folder, or give --dir FOLDER.\n` };
-    const v = verbs(folder, { env, ...(now ? { now } : {}) });
+    const v = verbs(folder, { env, cwd, ...(now ? { now } : {}) });
     try {
         let said;
         if (verb === 'list') { said = v.list(); if (digest(folder)) said += `\n\n${DIGEST}`; }
@@ -103,6 +106,7 @@ export function run(argv, { env = process.env, cwd = process.cwd(), now, digest 
         else if (verb === 'failed') said = v.failed(plain[0], opts['--why'] ?? text);
         else if (verb === 'remind') said = v.remind({ at: opts['--at'], in: opts['--in'], cron: opts['--cron'], text: plain.join(' ') });
         else if (verb === 'cancel') said = v.cancel(plain[0]);
+        else if (verb === 'restart') said = v.restart({ fresh: opts['--fresh'] === true, handoff: opts['--handoff'], note: opts['--note'] });
         else { const n = v.tick(); said = n === 0 ? 'Nothing came due.' : `${n} reminder${n === 1 ? '' : 's'} came due.`; }
         return { code: 0, out: `${said}\n`, err: '' };
     } catch (error) {
